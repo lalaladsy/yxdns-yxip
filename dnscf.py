@@ -81,12 +81,30 @@ def main():
     domains = [d.strip() for d in CF_DNS_NAME.replace('，', ',').split(',') if d.strip()]
     results = []
 
+    # 查询 Zone 名称，把短名（如 mkbkhk）补全为 FQDN。
+    # Cloudflare API 的 name 过滤必须用完整域名，短名查不到已有记录，
+    # 会导致每轮都当作“当前 0 条”重复新增、旧记录永不删除。
+    zone_name = ""
+    ok_zone, zone_res = cf_api("GET", "")
+    if ok_zone:
+        zone_name = (zone_res.get('result') or {}).get('name', '')
+
     for domain in domains:
         short_name = domain.split('.')[0]
-        success, res = cf_api("GET", f"dns_records?type=A&name={domain}&per_page=100")
+        fqdn = domain if '.' in domain else (f"{domain}.{zone_name}" if zone_name else domain)
+        # 分页拉取全部已有 A 记录（单页上限 100）
+        old_recs, page = [], 1
+        while True:
+            success, res = cf_api("GET", f"dns_records?type=A&name={fqdn}&per_page=100&page={page}")
+            if not success: break
+            old_recs.extend(res.get('result', []))
+            info = res.get('result_info') or {}
+            if page >= info.get('total_pages', 1): break
+            page += 1
         if not success: continue
-            
-        old_recs = sorted(res.get('result', []), key=lambda x: x['id'])
+        domain = fqdn
+
+        old_recs = sorted(old_recs, key=lambda x: x['id'])
         oc, nc = len(old_recs), len(ips)
         ops = {"u": 0, "a": 0, "d": 0}
 
